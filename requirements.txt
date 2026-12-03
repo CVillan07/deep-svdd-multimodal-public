@@ -1,0 +1,11 @@
+# PyTorch is installed separately per machine (CPU vs CUDA build):
+#   CPU:  pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   GPU:  use the command from the selector at https://pytorch.org/get-started/locally/
+numpy
+scipy
+scikit-learn
+matplotlib
+pandas
+click
+tqdm
+pyyaml
