@@ -40,7 +40,8 @@ class MNIST_Dataset(TorchvisionDataset):
         train_set = MyMNIST(root=self.root, train=True, download=True,
                             transform=transform, target_transform=target_transform)
         # Subset train_set to normal class
-        train_idx_normal = get_target_label_idx(train_set.train_labels.clone().data.cpu().numpy(), self.normal_classes)
+        # [PATCH 1] torchvision renamed train_labels -> targets
+        train_idx_normal = get_target_label_idx(train_set.targets.clone().data.cpu().numpy(), self.normal_classes)
         self.train_set = Subset(train_set, train_idx_normal)
 
         self.test_set = MyMNIST(root=self.root, train=False, download=True,
@@ -60,14 +61,13 @@ class MyMNIST(MNIST):
         Returns:
             triple: (image, target, index) where target is index of the target class.
         """
-        if self.train:
-            img, target = self.train_data[index], self.train_labels[index]
-        else:
-            img, target = self.test_data[index], self.test_labels[index]
+        # [PATCH 1] torchvision merged train_/test_ data and labels into self.data / self.targets
+        img, target = self.data[index], int(self.targets[index])
 
         # doing this so that it is consistent with all other datasets
         # to return a PIL Image
-        img = Image.fromarray(img.numpy(), mode='L')
+        # [PATCH 5] Pillow removed the mode= argument; a 2-D uint8 array is already mode 'L'
+        img = Image.fromarray(img.numpy())
 
         if self.transform is not None:
             img = self.transform(img)

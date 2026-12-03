@@ -64,9 +64,12 @@ class DeepSVDDTrainer(BaseTrainer):
         net.train()
         for epoch in range(self.n_epochs):
 
+            # [PATCH 3] Step kept at the start of the epoch on purpose: this reproduces the original
+            # torch 0.4.1 LR timing exactly (modern PyTorch only warns about the order).
+            # get_lr() -> get_last_lr(), the supported way to read the current LR.
             scheduler.step()
             if epoch in self.lr_milestones:
-                logger.info('  LR scheduler: new learning rate is %g' % float(scheduler.get_lr()[0]))
+                logger.info('  LR scheduler: new learning rate is %g' % float(scheduler.get_last_lr()[0]))
 
             loss_epoch = 0.0
             n_batches = 0

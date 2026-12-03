@@ -1,6 +1,7 @@
 import torch
-# import matplotlib
-# matplotlib.use('Agg')  # or 'PS', 'PDF', 'SVG'
+# [PATCH 6] Use the non-interactive Agg backend so batch runs never try to open a window
+import matplotlib
+matplotlib.use('Agg')  # or 'PS', 'PDF', 'SVG'
 
 import matplotlib.pyplot as plt
 import numpy as np

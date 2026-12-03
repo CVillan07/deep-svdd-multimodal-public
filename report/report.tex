@@ -1,0 +1,1027 @@
+% Template last modified by Jake Hart; please contact course staff if you have any questions regarding using this template
+
+\documentclass{cisXXX} % You must have the cisXXX .cls file in your project or working directory (i.e. the same directory as this document)
+\usepackage{amssymb}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{comment}
+\usepackage{float}
+\usepackage{url}
+\excludecomment{outlineonly} % Defines a custom hidden environment
+
+\HWcourse{COSI-126A: Unsupervised Learning}
+
+% Replace the class's "Homework N" title and header
+\fancyhead[L]{Final Project}
+
+\makeatletter
+\renewcommand{\maketitle}{%
+  \begin{center}
+    {\LARGE\bfseries When Does One Center Fail? Deep SVDD Under Multi-modal Normality}\\[0.6em]
+    {\large COSI 126A Final Research Project}\\[0.6em]
+    Charlize Villanueva \quad \texttt{cr07vill@brandeis.edu}\\[0.3em]
+    \@date
+  \end{center}
+  \vspace{1em}
+}
+\makeatother
+
+%\HWauthor{Charlize Villanueva}{cr07vill@brandeis.edu} % Put your name and Penn email on this line
+%\HWno{3} % Enter the number of the homework you are working on
+%\HWcourse{COSI 126A} % Enter the course department and number here
+%\HWpartner{Paul Brown} % If your class allows group work, put your partners here
+%\HWpartner{Amelia Earhart} % Otherwise, delete or comment these lines
+\usepackage{amsmath}
+
+\date{28 November, 2026}
+
+\begin{document}
+\maketitle
+
+%--------------------------------------------------------------------------------------
+\begin{outlineonly}
+\section{Abstract}
+\end{outlineonly}
+\begin{abstract}
+Anomaly detection methods like Deep SVDD learn what "normal" is by compacting all of the data towards one fixed center. The underlying assumption is that normal data has only one mode, but in many fields this is not the case, take for example pattern-of-life analysis, where a normal routine can have several modes. In this project, we first reproduced Deep SVDD on MNIST, with a mean AUROC of 93.5\% as compared to the paper's 94.8\%. Then we expanded the algorithm to a multi-center variant, with one fixed k-means center per mode, and did a controlled sweep over the number of normal modes $k \in \{1,2,3,5\}$. We compared both methods on standard anomalies and on blended images that lie between modes, using AUROC as well as precision on the top alerts at realistic anomaly rates. We found that multi-center helps on the blends at $k = 2$ and $3$ ($+8.3$ and $+6.5$ AUROC points, winning 22 and 21 of 25 pairs), but the gain shrinks as $k$ grows and disappears at $k = 5$, so our hypothesis was only partly supported. In addition, forcing extra centers onto unimodal data costs $5.8$ points. From our exploratory runs, the gain seems to follow how well the initial clusters match the true modes: it holds at every $k \ge 2$ on Fashion-MNIST, where the clusters are purer, and is absent on CIFAR-10, where they are not. Another thing to note is that the top alerts show differences that AUROC hides. Overall, multiple centers only help when the embedding already separates the normal modes.
+\end{abstract}
+
+%--------------------------------------------------------------------------------------
+
+\section{Introduction and Research Question}
+\quad
+
+Anomaly detection is a highly relevant task across many disciplines. From national security and pattern-of-life (PoL) analysis to the medical field and patient monitoring, being able to identify data points outside of the typical pattern is crucial to the core of these problems. As such, there have been many studies and methods developed in order to tackle this problem, one of them being Deep SVDD, created by Ruff et al.~\cite{ruff2018deep}. Deep SVDD is a deep one-class anomaly detection algorithm, which takes the average of the data's initial network embeddings as a center, then during training compacts all the points towards that center to learn what "normal" is. Then, when tested, it classifies anomalies by how far they are from the center.
+
+The underlying assumption of this method is that the data is uni-modal, and can be compacted into a singular center. However, in many fields this is not always the case- take for example pattern-of-life analysis. A normal routine can have several modes: visiting home, office, or the gym, or a ship docked in a port, traveling a lane, or fishing on grounds. Deep SVDD overlooks these multi-modal normality scenarios, because as it compacts all the data towards one center, inputs that are truly between modes can be scored as normal.
+
+In this project, we first expanded the algorithm to include more scenarios by allowing multiple modes of normality. Then we did a controlled sweep over the number of normal modes $k \in \{1,2,3,5\}$ on the MNIST benchmark dataset that the original Deep SVDD was tested on, and compared the original algorithm to a multi-center variant on both standard anomalies and between-mode anomalies (blends). We found that multi-center helps on these blended anomalies at $k = 2$ and $3$, but not at $k = 5$. Our hypothesis was partly supported on MNIST, but on the exploratory Fashion-MNIST dataset the blend gain holds at every $k \ge 2$, while on CIFAR-10 it is negligible.
+
+The original method and code are Ruff et al.'s~\cite{ruff2018deep, ruff2018code}, and the multi-center Deep SVDD exists in prior work to this one~\cite{ghafoori2020multisphere, hu2021msvdd, perezcarrasco2023mcdsvdd}. This project explored not only the benefits to multi-center algorithms, but also was an exploration of when exactly singular centers fail using varying $k$ values, blend anomalies, controls, and top-alert evaluations and statistics. All code, configurations and result tables are available at \url{https://github.com/CVillan07/deep-svdd-multimodal-public}.
+
+%--------------------------------------------------------------------------------------
+
+
+\section{Background}
+\quad
+
+One-class anomaly detection is a setting where, given only (mostly) normal training data, a network is trained to detect rare, varied, and unlabeled anomalies. This project is based on the 2018 paper, Deep one-class classification by Ruff et al.~\cite{ruff2018deep}, which extends support vector data description (SVDD)~\cite{tax2004svdd} to deep networks. It trains a network to map the original data into a small hypersphere, and an input's anomaly score is defined as its squared distance from the sphere's center (Figure~\ref{fig:deep-svdd}). The original paper proposes two objectives, the one-class objective and a soft-boundary variant, but for this project we focus only on the former, as given in this equation:
+\begin{equation}
+\label{eq: One_Class_Objective}
+\min_{W} \; \frac{1}{n} \sum_{i=1}^{n} \lVert \phi(x_i; W) - c \rVert^2 + \frac{\lambda}{2} \sum_{\ell=1}^{L} \lVert W^{\ell} \rVert_F^2
+\end{equation}
+With the anomaly score:
+
+\begin{equation}
+\label{eq: single_anomaly_score}
+    s(x) = \lVert \phi(x; W^{*}) - c \rVert^{2}
+\end{equation}
+
+The center $c$ is the average of the network outputs after an initial forward pass with the pretrained autoencoder's encoder weights $W_0$, and is then fixed (in the authors' code, coordinates closer than 0.1 to zero are set to $\pm 0.1$).
+
+\begin{equation}
+\label{eq: single_centroid}
+    c = \frac{1}{n} \sum_{i=1}^{n} \phi(x_i; W_0)
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/deep_svdd_diagram_landscape.png}
+\caption{One-class Deep SVDD. Normal training images (here MNIST 3s) are mapped by the
+network $\phi(x; W)$ into a feature space, where training pulls every point toward one fixed
+center $c$. A new input's anomaly score is its squared distance to $c$. The feature-space
+points are illustrative, not real embeddings.}
+\label{fig:deep-svdd}
+\end{figure}
+
+The authors state that to pull all normal data close to one point, the network must learn to keep the factors of variation that are shared between all the normal samples and discard the rest. As such, any anomalies that lack those shared factors land far from the center $c$. The $c$ is fixed rather than optimized in order to avoid a trivial collapse; this choice was made alongside others like no bias terms and no bounded activations, to prevent the network from mapping every input to $c$ (a trivial solution, e.g.\ all-zero weights).
+
+The original paper tested their algorithm on one-class MNIST and CIFAR-10 (one class being normal and the other nine being anomalies), reported with AUROC. Their conclusion was that Deep SVDD clearly outperforms the shallow and deep baselines of the time, such as OC-SVM~\cite{scholkopf2001ocsvm} and Isolation Forest~\cite{liu2008iforest}, on MNIST (mean over the ten classes 94.8\%, averaged from their Table~1), while on CIFAR-10 the picture is mixed.
+
+\subsection{Reproduction}
+
+
+Our reproduction achieved a mean AUROC on MNIST one-class of 93.5\% vs.\ Ruff et al.'s 94.8\%. We ran 10 classes, with 5 seeds each for a total of 50 runs on an RTX 3050. Every class is lower by 0.1 to 3.3 points, with 5 of the 10 digits being within the paper's own std (Table~\ref{tab:reproduction}).
+
+\begin{table}[H]
+\centering
+\caption{Deep SVDD baseline reproduction on MNIST (one-class AUROC): mean $\pm$ sample
+standard deviation over 5 seeds (ours) and 10 seeds (paper, Table~1 of~\cite{ruff2018deep}).}
+\label{tab:reproduction}
+\begin{tabular}{cccc}
+\toprule
+ & \multicolumn{2}{c}{AUROC (\%)} & \\
+\cmidrule(lr){2-3}
+Digit & Ours & Paper & Difference \\
+\midrule
+0 & $97.0 \pm 0.7$ & $98.0 \pm 0.7$ & $-1.0$ \\
+1 & $99.5 \pm 0.1$ & $99.7 \pm 0.1$ & $-0.2$ \\
+2 & $88.4 \pm 2.2$ & $91.7 \pm 0.8$ & $-3.3$ \\
+3 & $89.4 \pm 0.7$ & $91.9 \pm 1.5$ & $-2.5$ \\
+4 & $93.6 \pm 1.0$ & $94.9 \pm 0.8$ & $-1.3$ \\
+5 & $86.2 \pm 2.1$ & $88.5 \pm 0.9$ & $-2.3$ \\
+6 & $98.2 \pm 0.4$ & $98.3 \pm 0.5$ & $-0.1$ \\
+7 & $94.0 \pm 1.0$ & $94.6 \pm 0.9$ & $-0.6$ \\
+8 & $92.3 \pm 1.2$ & $93.9 \pm 1.6$ & $-1.6$ \\
+9 & $96.4 \pm 0.5$ & $96.5 \pm 0.3$ & $-0.1$ \\
+\midrule
+Mean & $93.5$ & $94.8$ & $-1.3$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We believe that the most likely cause of the gap is that we followed the authors' README schedule (150 + 150 epochs, milestone 50), which is shorter than the paper's training schedule (autoencoder 250 + 100 epochs, Deep SVDD 150 + 100). We also used 5 seeds instead of the paper's 10, and PyTorch 2~\cite{paszke2019pytorch} instead of 0.4.1, and as such we had to do some compatibility patches- but with no change to the method (Appendix~\ref{app:repro-details}). GPU nondeterminism is an unlikely cause: running the authors' code verbatim twice moved $c$ by at most $1.3\times10^{-3}$ and gave the same AUROC to two decimals.
+
+
+%--------------------------------------------------------------------------------------
+
+
+\section{Identified Limitations and Hypothesis}
+\subsection{Limitations}
+
+\quad
+
+In the case of Deep SVDD, it limits its applicability to various datasets by only assuming one singular center, and as such only one normal modality. In cases where the underlying data structure is multi-modal, a singular center may sit between the modes, and anomalies between modes can get scored as normal. From this idea we get our research question: does detection of between-mode anomalies by single-center Deep SVDD get worse as the number of modes grows, and does having one center per mode account for this?
+
+In addition, we identified a limitation on the metrics used to evaluate these algorithms. The original paper uses AUROC- which measures how well anomalies are ranked above normal points across the whole ranking. In typical anomaly detection scenarios- models are used by analysts who do not look at all of the data- just the highest ranking points. Using only AUROC does not show the quality of the top alerts.
+
+\subsection{Hypothesis}
+
+\quad
+
+Based on the limitations of single-center Deep SVDD placing its centroid $c$ between the modes of multi-modal normal data, this leaves inputs between modes to be under-detected. One fixed k-means center per mode, with the nearest-center distance as the loss and the score, removes this weakness. Before running the main sweep, we committed the following predictions to our repository. All of them concern the paired difference multi $-$ single on the same digit set and seed (Eq.~\eqref{eq: paired_diff}):
+\begin{enumerate}
+    \item At $k = 1$, there should be no difference between single-center and multi-center implementations.
+    \item Multi-center AUROC should score higher on the blends (anomalies between modes) for every $k \ge 2$, with the gap increasing with $k$.
+    \item On standard anomalies, there should also be a smaller multi-center advantage that grows with $k$.
+    \item At $k = 5$, the blend advantage should be $\ge 5$ AUROC points as compared to single-center, and multi-center should win on $\ge 20$ out of 25 pairs.
+\end{enumerate}
+
+%--------------------------------------------------------------------------------------
+
+
+\section{Proposed Modification}
+
+\quad
+
+To accurately attribute any change in AUROC to the change from single-center to multi-center, we propose to only change the initialization of the centers, and the distance used in the loss and the anomaly score. All other implementation is entirely Ruff et al.'s code~\cite{ruff2018code}, imported unchanged. For the centroid initialization, we run k-means~\cite{lloyd1982kmeans} on the initial (pretrained) embeddings, giving $K$ centers ($K = k$ in the main sweep), then fix them like $c$ in the original method.
+
+\begin{equation}
+    \label{eq: k-means multi_centers}
+    \{c_1, \dots, c_K\} = \arg\min_{c_1, \dots, c_K} \sum_{i=1}^{n} \min_{j} \lVert \phi(x_i; W_0) - c_j \rVert^{2}
+\end{equation}
+
+
+We then optimize based on the multi-center objective, with each point being pulled towards its closest centroid (Figure~\ref{fig:multi-center}).
+
+\begin{equation}
+    \label{eq: multi-center objective}
+    \min_{W} \; \frac{1}{n} \sum_{i=1}^{n} \min_{j} \lVert \phi(x_i; W) - c_j \rVert^{2} + \frac{\lambda}{2} \sum_{\ell=1}^{L} \lVert W^{\ell} \rVert_F^{2}
+\end{equation}
+
+Then, finally, the anomaly score is determined by the squared distance from the closest center:
+\begin{equation}
+    \label{eq: multi-center score}
+    s(x) = \min_{j} \lVert \phi(x; W^{*}) - c_j \rVert^{2}
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\linewidth]{figures/multi_center_diagram_landscape.png}
+\caption{Multi-center Deep SVDD, drawn to match Figure~\ref{fig:deep-svdd}. The normal data
+has several modes (here MNIST 0s, 2s and 7s); k-means on the initial embeddings gives one
+fixed center per mode, training pulls each point toward its nearest center, and the anomaly
+score is the squared distance to the nearest center. A blend between modes is meant to lie
+far from every center. The feature-space points are illustrative, not real embeddings.}
+\label{fig:multi-center}
+\end{figure}
+
+With $K = 1$, this reduces to the original method: our implementation matched the authors' AUROC to within 0.02 points on three digits and two seeds (Table~\ref{tab:k1}).
+
+\subsection{Prior Work}
+
+\quad
+
+We acknowledge that the idea of adapting Deep SVDD from single to multi-center is not novel: Ghafoori and Leckie~\cite{ghafoori2020multisphere}, Hu et al.~\cite{hu2021msvdd} and P\'{e}rez-Carrasco et al.~\cite{perezcarrasco2023mcdsvdd} have all explored closely related multi-center or multi-sphere variants. In our experiment, we not only adapt the algorithm, but also vary the number of modes methodically, in addition to introducing between-mode anomalies, to determine where exactly single-center fails and multi-center is an improvement. We also set out to explain these conclusions through controlled exploratory experiments for future potential intuition and recommendations for multi-center anomaly detection hyperparameters, such as the number of centers $K$.
+
+%--------------------------------------------------------------------------------------
+
+
+\section{Methods}
+\subsection{Experimental Set Up}
+
+\quad
+
+First we start by defining the normal data. In our initial experiment on MNIST~\cite{lecun1998mnist}, the normal class is the union of $k$ MNIST digits with $k \in \{1,2,3,5\}$. For each $k$ we drew 5 digit sets at random (Table~\ref{tab:digitsets}), and training only uses the training images of those digits, so about $6{,}000k$ images and no anomalies, as in the original paper. The authors also included a min-max scaling which uses constants that were hard-coded per digit. To adapt to this we computed them from the training images of the union, which reproduces their values exactly for $k=1$.
+
+In terms of test anomalies we had two kinds: other digits outside of the selected set, as in the paper's protocol, and blended images. We scored and reported the two kinds separately. The blends were 1,000 images, used only when $k \ge 2$. For each one we randomly select two different normal digits, take one test image of each, and mix them 50/50 using the following equation (blends are built only from test images; see Figure~\ref{fig:data-examples}):
+
+\begin{equation}
+    \label{eq: blend}
+    x_{\text{blend}} = \alpha\, x_a + (1 - \alpha)\, x_b, \qquad \alpha = 0.5
+\end{equation}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/data_examples.png}
+\caption{Data for one $k = 2$ normal set, digits \{2, 7\}: normal training images of each
+digit (top two rows) and blend anomalies from the test set (bottom row), each a 50/50 pixel
+mix of a test 2 and a test 7. These are blends the models were tested on. Images are shown
+as raw pixels, before the authors' contrast normalization.}
+\label{fig:data-examples}
+\end{figure}
+
+For every given digit set and seed, the single and the multi share the same pretrained autoencoder, network, hyperparameters, and training schedule. The only thing that differs is the centers, so we used the paired difference of the AUROC to isolate the effects, with $s$ being the set and $r$ being the seed.
+
+\begin{equation}
+    \label{eq: paired_diff}
+    \Delta_{s,r} = \mathrm{AUROC}_{\text{multi}}(s, r) - \mathrm{AUROC}_{\text{single}}(s, r)
+\end{equation}
+
+The multi-center method uses $K = k$ centers. At $k = 1$, where this is identical to single-center, we instead ran multi-sil as a control, which picks $K \ge 2$ by silhouette score~\cite{rousseeuw1987silhouette} (Table~\ref{tab:methods}). The main sweep was 4 values of $k$ $\times$ 5 digit sets $\times$ 5 seeds $\times$ 2 methods, which was 200 runs total. At $k = 3$ we also ran the controls single-random, multi-random, K2, K5 and multi-sil (Table~\ref{tab:methods}) on seeds 0--2, adding 75 runs. All settings are the authors' README hyperparameters (Table~\ref{tab:hyperparams}).
+
+
+\subsection{Metrics}
+
+\quad
+
+The primary metric we used for comparison to the original paper is AUROC; we computed it on the entire test set, and separately for each anomaly type. We reported it as the paired difference (Eq.~\eqref{eq: paired_diff}), as the raw AUROC changes with $k$ for both methods.
+
+AUROC does not depend on the anomaly rate, and as such it cannot evaluate how good the top of the ranking is. AUPRC's chance level equals the anomaly rate~\cite{saito2015pr}, so we only compare AUPRC at the same rate. As such, we keep every normal test image and draw anomalies at random until they make up 1\%, 5\%, or 10\% of the subset. We repeat this 10 times and average; each model is only scored once, and the subsets only change which scores are counted. In addition to AUPRC we also used precision at $k$, with $k$ = anomalies in the subset. The reasoning for these two metrics is that an analyst using these kinds of anomaly detection methods reviews the top alerts~\cite{mcdermott2024auprc}. All metrics are computed with scikit-learn~\cite{pedregosa2011sklearn}.
+
+\begin{equation}
+    \label{eq: Precision@k}
+    \text{precision@}k = \frac{\#\{\text{anomalies among the } k \text{ highest scores}\}}{k},
+    \qquad k = \text{number of anomalies in the test subset}
+\end{equation}
+\subsection{Diagnostics and Statistics}
+
+\quad
+
+We also used some diagnostic metrics not to score the results, but rather to explain them. First we have cluster purity, which is computed from the digit labels (never used for training or for choosing $K$) to assess whether the initial k-means centers match the true digits. Second, the effective rank~\cite{roy2007erank} of the final embeddings (the exponential of the entropy of their normalized singular values) measures how close the representation is to collapsing onto a few directions. Finally, after the pre-registered analysis, we added tests to verify if our results were significant: a two-sided sign test and a Wilcoxon signed-rank test on the pairs, with a Holm correction across the tests within each anomaly type, and 95\% bootstrap confidence intervals that resample whole digit sets (a cluster bootstrap), since the seeds of one digit set share the same data. Wins, losses and ties (W/L/T) count a pair as a tie when $|\Delta| \le 0.1$.
+
+
+\subsection{Exploratory Additions}
+
+\quad
+
+After the initial test, we conducted exploratory experiments in response to the results. They were not part of the initial hypothesis, and as such we will report them as exploratory. All use the same paired design, metrics, and statistical procedure (Sections~5.1--5.3); results are in Section~6.4.
+
+With 25 pairs per $k$, the bootstrap intervals were very wide. We added seeds 5--9 for both single and multi at $k \in \{2,3,5\}$ and for the multi-sil control at $k = 1$ (50 pairs per $k$). This was intended to test whether the $k = 5$ blend result was a real effect or just sampling noise as well as tighten the intervals.
+
+Among the $k=3$ controls, using more centers than modes ($K = 5$) gave the largest blend gain. We therefore ran $K \in \{8,10\}$ at $k = 5$ (seeds 0--4) to test if over-specifying $K$ would compensate for k-means not recovering normal modes.
+
+Among the results we also found that cluster purity falls with $k$, so a failure at $k=5$ may be the result of the multi-center idea itself or of poorly placed centers. To separate the two, the oracle control places one center at the mean of the initial embeddings of each normal digit. It uses labels, so it is a diagnostic rather than a usable method, meant to show what better center placement could achieve with the same method.
+
+Finally, to test to see if the MNIST pattern generalizes, we repeated the sweep on Fashion-MNIST~\cite{xiao2017fashion} ($k \in \{1,2,3,5\}$) and CIFAR-10~\cite{krizhevsky2009cifar} ($k \in \{2,3,5\}$), using the same random class
+indices and blend construction. The CIFAR-10 run uses the authors' CIFAR network and hyperparameters (Table~\ref{tab:hyperparams}).
+%--------------------------------------------------------------------------------------
+
+
+\section{Results and Analysis}
+\subsection{Main Results}
+
+\quad
+
+
+Figure~\ref{fig:auroc-vs-k} shows mean AUROC for both methods as $k$ grows. Because the
+task changes with $k$ for both methods, we test the paired differences
+(Eq.~\eqref{eq: paired_diff}), summarized in Table~\ref{tab:main-paired}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/exhibit_a_auroc_vs_k.png}
+\caption{Mean test AUROC of single-center ($K = 1$) and multi-center ($K = k$) Deep SVDD on
+MNIST as the number of normal digits $k$ grows, for other-digit anomalies (left) and
+blended between-mode anomalies (right; $k \ge 2$ only). Five digit sets $\times$ five
+seeds per $k$.}
+\label{fig:auroc-vs-k}
+\end{figure}
+
+
+\begin{table}[H]
+\centering
+\caption{Paired AUROC difference, multi $-$ single, on MNIST (pre-registered seeds 0--4,
+25 pairs per $k$): mean $\Delta$ in points, wins/losses/ties ($|\Delta| \le 0.1$ is a
+tie), Holm-adjusted Wilcoxon $p$, and 95\% cluster bootstrap CI. At $k=1$ the
+multi-center method is multi-sil (forced $K \ge 2$); there are no blends at $k=1$.}
+\label{tab:main-paired}
+\begin{tabular}{c l r c c c}
+\toprule
+$k$ & Anomalies & Mean $\Delta$ & W/L/T & $p$ & 95\% CI \\
+\midrule
+1 & Other digits & $-5.8$ & 1/24/0 & $<0.001$ & $[-7.0, -4.9]$ \\
+\midrule
+\multirow{2}{*}{2} & Blends       & $+8.3$ & 22/3/0  & $<0.001$ & $[+2.5, +15.2]$ \\
+                   & Other digits & $-0.2$ & 13/12/0 & $1.000$  & $[-5.4, +5.4]$ \\
+\midrule
+\multirow{2}{*}{3} & Blends       & $+6.5$ & 21/4/0  & $0.001$  & $[+2.3, +10.0]$ \\
+                   & Other digits & $+1.6$ & 14/11/0 & $1.000$  & $[-2.1, +6.3]$ \\
+\midrule
+\multirow{2}{*}{5} & Blends       & $-1.2$ & 12/13/0 & $0.634$  & $[-6.2, +2.3]$ \\
+                   & Other digits & $+6.0$ & 16/8/1  & $0.071$  & $[+1.3, +9.9]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In Figure~\ref{fig:auroc-vs-k} and Table~\ref{tab:main-paired} we can see that there is a large and consistent gain of multi-center as compared to single-center on the blended anomalies: $+8.3$ points at $k = 2$ (22 of 25 wins; mean AUROC 87.6\% vs.\ 79.2\%) and $+6.5$ at $k = 3$ (21 of 25; 85.2\% vs.\ 78.7\%), with both confidence intervals excluding zero. However, this gain was only found within $k \in \{2,3\}$, and it shrank rather than grew with $k$. At $k = 5$ the gain disappeared: the difference is $-1.2$ points (81.0\% vs.\ 82.2\%), multi-center won 12 of 25 pairs, and the interval $[-6.2, +2.3]$ includes zero ($p = 0.634$), so neither method is better there.
+
+On the other digits (the paper's anomalies), the difference was near zero at $k = 2$ and $k = 3$ ($-0.2$ and $+1.6$ points, $p = 1.000$), and multi-center gained $+6.0$ points at $k = 5$ (16 of 25 wins). This gain's bootstrap interval $[+1.3, +9.9]$ excludes zero, but it is not significant after Holm correction ($p = 0.071$), so we treat it as suggestive. It also varied more: the standard deviation of multi-center's AUROC at $k = 5$ was 10.2 points, against 3.6 for single-center (Table~\ref{tab:sweep-all}).
+
+As seen in Table~\ref{tab:main-paired}, forcing multiple centers onto unimodal data ($k = 1$, where multi-sil chose $K = 2$--$3$) becomes a detriment. Multi-center wins only 1 of the 25 pairs, losing $5.8$ points on average, with the CI $[-7.0, -4.9]$ well within the negatives ($p < 0.001$). This clearly demonstrates that extra centers should not just be freely included, but carefully considered in relation to the underlying structure of the data. It also means the gains at $k = 2$ and $3$ do not come from simply having more centers.
+
+Finally, the raw AUROCs (Table~\ref{tab:sweep-all}) show that single-center Deep SVDD did not degrade on blends as $k$ grew (79.2\%, 78.7\%, 82.2\% at $k = 2, 3, 5$), but it did degrade on the other digits, from 90.4\% at $k = 1$ to 74.1\% at $k = 5$. We return to this in Section~6.3.
+
+\subsection{Ablations}
+
+\quad
+
+All of our ablations run at $k = 3$, where the main effect is clear. They use seeds 0--2 (15 pairs), and every method is compared with the same pretrained single-center model. Each ablation tests one design choice: pretraining, the number of centers, and estimating $K$ without labels (Table~\ref{tab:methods}). See Figure~\ref{fig:ablations} and Tables~\ref{tab:ablations} and~\ref{tab:ablations-other}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/exhibit_c_controls.png}
+\caption{Ablations at $k = 3$: paired difference in blend AUROC versus single-center Deep
+SVDD (mean $\pm$ standard deviation, wins in parentheses). Grey: no autoencoder
+pretraining (random initialization). The $K = 3$ row uses all 25 pairs of the main
+sweep; the other rows use seeds 0--2 (15 pairs).}
+\label{fig:ablations}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Ablations at $k = 3$, \textbf{blends}: paired AUROC difference, method $-$ single
+(pretrained, $K = 1$), in points. $p$ = Holm-adjusted Wilcoxon; CI = 95\% cluster
+bootstrap. Controls use seeds 0--2 (15 pairs); \emph{multi} uses seeds 0--4 (25 pairs).
+Bold: largest gain.}
+\label{tab:ablations}
+\begin{tabular}{l c c r c c c}
+\toprule
+Method & $K$ & Pairs & Mean $\Delta$ & W/L/T & $p$ & 95\% CI \\
+\midrule
+\multicolumn{7}{l}{\emph{Pretraining}} \\
+single-random & 1 & 15 & $-16.1$ & 1/14/0 & $<0.001$ & $[-19.3, -11.4]$ \\
+multi-random  & 3 & 15 & $-14.4$ & 2/13/0 & $0.002$  & $[-18.5, -10.7]$ \\
+\midrule
+\multicolumn{7}{l}{\emph{Number of centers}} \\
+K2            & 2 & 15 & $+3.0$ & 9/6/0  & $0.214$ & $[-0.9, +6.5]$ \\
+multi         & 3 & 25 & $+6.5$ & 21/4/0 & $0.001$ & $[+2.3, +10.0]$ \\
+K5            & 5 & 15 & $\mathbf{+9.8}$ & \textbf{14/1/0} & $0.002$ & $[+4.8, +14.1]$ \\
+\midrule
+\multicolumn{7}{l}{\emph{$K$ estimated without labels}} \\
+multi-sil     & 2--5 & 15 & $+6.6$ & 11/4/0 & $0.037$ & $[+3.5, +9.9]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Ablations at $k = 3$, \textbf{other digits}: same comparison and columns as
+Table~\ref{tab:ablations}. No method differs significantly from single-center.}
+\label{tab:ablations-other}
+\begin{tabular}{l c c r c c c}
+\toprule
+Method & $K$ & Pairs & Mean $\Delta$ & W/L/T & $p$ & 95\% CI \\
+\midrule
+single-random & 1 & 15 & $-1.6$ & 5/10/0 & $0.438$ & $[-3.2, -0.6]$ \\
+multi-random  & 3 & 15 & $-2.6$ & 4/10/1 & $0.126$ & $[-4.0, -1.1]$ \\
+\midrule
+K2            & 2 & 15 & $+0.7$ & 8/7/0   & $1.000$ & $[-3.4, +7.1]$ \\
+multi         & 3 & 25 & $+1.6$ & 14/11/0 & $1.000$ & $[-2.1, +6.3]$ \\
+K5            & 5 & 15 & $+2.5$ & 8/7/0   & $1.000$ & $[-0.9, +7.1]$ \\
+\midrule
+multi-sil     & 2--5 & 15 & $+1.9$ & 9/6/0 & $1.000$ & $[-2.3, +7.6]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+From Figure~\ref{fig:ablations} and Table~\ref{tab:ablations} we can see the effect of each changed setting. Without pretraining, both methods drop sharply on the blends ($-16.1$ and $-14.4$ points, winning only 1 and 2 of 15 pairs), and centers on random embeddings barely seem to help: multi-random is only about 1.7 points better than single-random. More centers seemed to help more: $K = 2$ gave $+3.0$ points (not significant, $p = 0.214$), $K = 3$ gave $+6.5$, and the highest gain came from an excess of centers, $K = 5$ ($+9.8$, 14 of 15 wins, $p = 0.002$). This contrasts with $k = 1$, where extra centers hurt (Section~6.1), so extra centers seem to help only when the data actually has several modes. The silhouette-chosen $K$ gave around the same benefit as the true $K$ ($+6.6$ vs.\ $+6.5$, $p = 0.037$), so $K$ can be estimated without labels. On the other digits as anomalies, no control differs significantly from single-center after Holm correction (all $p \ge 0.126$, Table~\ref{tab:ablations-other}). These controls have 15 pairs rather than 25, so their intervals are wider.
+
+\subsection{Analysis}
+
+\quad
+
+In regards to $k = 2$ and $3$, the AUROC gain on blends is significant, and we found an even greater gain in the top alerts (Figure~\ref{fig:precision} and Table~\ref{tab:precision}). At a 5\% anomaly rate, multi-center finds 40.5\% blends among its top alerts at $k = 2$, against 18.4\% for single-center. At $k = 3$ this is 34.5\% against 20.2\%. At a 1\% rate and $k = 2$, single-center is barely above chance (3.0\% against a 1\% baseline), while multi-center reaches 18.5\%. For an analyst reviewing the top alerts, this is a bigger difference than the 6.5 to 8.3 point AUROC gaps in Table~\ref{tab:main-paired} suggest.
+
+The top alerts also show differences that AUROC hides. At $k = 5$ on blends, the AUROC difference was only $-1.2$ points, but single-center has clearly better top alerts (31.0\% vs.\ 25.1\% at 5\%, and 15.0\% vs.\ 7.1\% at 1\%). On the other digits at $k = 2$ and $3$, the two methods had nearly equal AUROC, but single-center has better top alerts at every rate (e.g.\ 45.4\% vs.\ 38.0\% at $k = 2$ and 5\%); only at $k = 5$ does multi-center lead (23.8\% vs.\ 19.8\%; Table~\ref{tab:precision-other}). AUPRC follows the same pattern (e.g.\ 38.4 vs.\ 16.0 on blends at $k = 2$ and 5\%). These are means without significance tests, but they show that two methods with similar AUROC can differ substantially in alert quality.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/exhibit_b_precision.png}
+\caption{Precision@$k$ on blended anomalies at realistic anomaly rates (1\%, 5\%, 10\%),
+single-center versus multi-center, for $k = 2, 3, 5$. Each bar is the mean over 25 runs
+(5 digit sets $\times$ 5 seeds) and 10 random anomaly draws per run. A random ranking
+scores the anomaly rate.}
+\label{fig:precision}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Precision@$k$ (\%) on \textbf{blends}, with $k$ = number of anomalies in the
+subset, at anomaly rates of 1\%, 5\% and 10\% (chance = the rate). Mean over 25 runs and
+10 draws per run (seeds 0--4). Bold: higher of the two methods.}
+\label{tab:precision}
+\begin{tabular}{c cc cc cc}
+\toprule
+ & \multicolumn{2}{c}{1\%} & \multicolumn{2}{c}{5\%} & \multicolumn{2}{c}{10\%} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+$k$ & Single & Multi & Single & Multi & Single & Multi \\
+\midrule
+2 & 3.0 & \textbf{18.5} & 18.4 & \textbf{40.5} & 30.3 & \textbf{53.3} \\
+3 & 7.7 & \textbf{10.0} & 20.2 & \textbf{34.5} & 32.0 & \textbf{48.5} \\
+5 & \textbf{15.0} & 7.1 & \textbf{31.0} & 25.1 & \textbf{41.4} & 38.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Precision@$k$ (\%) on \textbf{other digits}, same setup as
+Table~\ref{tab:precision}. At $k = 1$ the multi-center method is multi-sil.}
+\label{tab:precision-other}
+\begin{tabular}{c cc cc cc}
+\toprule
+ & \multicolumn{2}{c}{1\%} & \multicolumn{2}{c}{5\%} & \multicolumn{2}{c}{10\%} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+$k$ & Single & Multi & Single & Multi & Single & Multi \\
+\midrule
+1 & \textbf{27.5} & 14.1 & \textbf{49.1} & 28.8 & \textbf{59.2} & 39.5 \\
+2 & \textbf{23.1} & 17.0 & \textbf{45.4} & 38.0 & \textbf{56.6} & 51.8 \\
+3 & \textbf{16.2} & 11.3 & \textbf{35.2} & 32.4 & \textbf{46.9} & 46.1 \\
+5 & 6.0 & \textbf{6.2} & 19.8 & \textbf{23.8} & 30.0 & \textbf{36.7} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We also measured cluster purity (Table~\ref{tab:diagnostics}) in order to explore when multi-center works. We can see that cluster purity falls as $k$ grows (0.85, 0.73 and 0.61 at $k = 2, 3, 5$), which intuitively means that the k-means centers match the true digits less and less often. This follows the shrinking blend gain we see in Figure~\ref{fig:auroc-vs-k} and Table~\ref{tab:main-paired} ($+8.3$, $+6.5$, $-1.2$ points). This same relationship holds within each $k$: runs whose clusters have higher purity gain more on blends, with Spearman $\rho = 0.72$, $0.58$ and $0.58$ for $k = 2, 3, 5$ (each $p < 0.01$, approximate, since runs of the same digit set are not independent). The ablations agree: without pretraining, purity drops to 0.60 (multi-random, Table~\ref{tab:sweep-diag}) and the gain disappears. From this we can infer that the multi-center idea helps when the centers land on top of real modes, and that it likely fails at $k = 5$ because k-means is unable to find the true modes; the oracle control tests this directly (Section~6.4). The higher purity of $K = 5$ at $k = 3$ (0.82 vs.\ 0.73) is weaker evidence, since purity rises automatically with more clusters.
+
+\begin{table}[H]
+\centering
+\caption{Diagnostics on MNIST (seeds 0--4). Purity: fraction of training images whose
+initial $k$-means cluster's majority digit is their own (for one center this equals the
+largest digit's share). $\rho$: Spearman correlation, across the 25 runs at each $k$,
+between multi-center purity and the paired blend gain $\Delta$. Effective rank of the
+32-dimensional embeddings before (init) and after (final) Deep SVDD training.}
+\label{tab:diagnostics}
+\begin{tabular}{c cc c ccc}
+\toprule
+ & \multicolumn{2}{c}{Purity (init)} & & \multicolumn{3}{c}{Effective rank} \\
+\cmidrule(lr){2-3}\cmidrule(lr){5-7}
+$k$ & Single & Multi & $\rho$ & Init & Single & Multi \\
+\midrule
+2 & 0.52 & 0.85 & 0.72 & 18.8 & 28.4 & 7.3 \\
+3 & 0.35 & 0.73 & 0.58 & 19.3 & 27.8 & 6.5 \\
+5 & 0.21 & 0.61 & 0.58 & 20.1 & 25.6 & 6.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Now, using the effective rank~\cite{roy2007erank} in Table~\ref{tab:diagnostics}, we can see that the two methods reshape the embeddings in opposite ways. Both methods start from the exact same pretrained embedding (effective rank 18.8 to 20.1 of 32 dimensions), but while single-center spreads out the embedding (25.6 to 28.4), multi-center compresses it (6.5 to 7.3). This is compressed but not collapsed: a trivially collapsed embedding would have an effective rank near 1~\cite{chong2020collapse}. We can interpret this conceptually as multi-center pulling each mode tightly towards its own center, so most of the remaining variation lies along only a few directions. This is consistent with why points between modes, the blends, tend to stand out at $k = 2$ and $3$. However, at $k = 5$, where the clusters have low purity (0.61), the compression is onto the wrong centers, which can push some normal points far from every center. This is one possible explanation for the low top-alert precision in this case.
+
+Single-center's blend AUROC stays relatively steady as $k$ grows (79.2\%, 78.7\% and 82.2\% at $k = 2, 3, 5$), while its other-digit AUROC falls substantially, from 90.4\% at $k = 1$ to 74.1\% at $k = 5$ (Table~\ref{tab:sweep-all}). We are unsure why exactly this is the case, but one guess is that our method of creating blends (a 50/50 overlay) can create an image that looks unlike any one digit. Our original hypothesis assumed that points between modes in pixel space would also lie between modes in the embedding space, but that is not necessarily the case, and we did not test it directly.
+
+\subsection{Exploratory Results}
+
+\quad
+
+These runs were chosen after the pre-registered analysis, so they are exploratory. They do not change any verdict or the hypothesis, but they answer the questions raised in Section~5.4.
+
+First, we explored more seeds, adding seeds 5--9 for a total of 50 pairs per $k$. Overall, with more data the blend gain shrinks more clearly as $k$ grows ($+9.8$, $+3.6$ and $-0.9$ points at $k = 2, 3, 5$), and the other-digit gain at $k = 5$ becomes statistically significant ($+6.4$, CI $[+2.1, +10.1]$, Holm-adjusted $p < 0.001$, compared with $p = 0.071$ with five seeds). See Table~\ref{tab:exploratory}. More specifically, the blend gain holds and gets stronger for $k = 2$ ($+9.8$, 44 of 50 wins), while at $k = 3$ it shrinks from $+6.5$ to $+3.6$ (34 of 50, CI $[+0.3, +6.5]$, $p = 0.036$), so the first five seeds were on the favourable side. The $k = 5$ blend null result is confirmed: multi-center wins only 24 out of 50 pairs ($-0.9$ points), and the tighter confidence interval $[-2.2, +0.3]$ rules out the predicted gain of at least 5 points. The cost of forcing extra centers at $k = 1$ also holds ($-5.3$, 5 of 50 wins).
+
+\begin{table}[H]
+\centering
+\caption{Exploratory: MNIST with seeds 0--9 (50 pairs per $k$), multi $-$ single, AUROC
+points, Holm-adjusted Wilcoxon $p$ and 95\% cluster bootstrap CI. At $k = 1$ the
+multi-center method is multi-sil.}
+\label{tab:exploratory}
+\begin{tabular}{c l r c c c}
+\toprule
+$k$ & Anomalies & Mean $\Delta$ & W/L/T & $p$ & 95\% CI \\
+\midrule
+1 & Other digits & $-5.3$ & 5/42/3 & $<0.001$ & $[-6.4, -4.4]$ \\
+\midrule
+\multirow{2}{*}{2} & Blends       & $+9.8$ & 44/6/0  & $<0.001$ & $[+4.6, +15.7]$ \\
+                   & Other digits & $+0.1$ & 26/24/0 & $1.000$  & $[-4.5, +5.1]$ \\
+\midrule
+\multirow{2}{*}{3} & Blends       & $+3.6$ & 34/16/0 & $0.036$  & $[+0.3, +6.5]$ \\
+                   & Other digits & $+0.6$ & 26/24/0 & $1.000$  & $[-3.8, +5.3]$ \\
+\midrule
+\multirow{2}{*}{5} & Blends       & $-0.9$ & 24/26/0 & $1.000$  & $[-2.2, +0.3]$ \\
+                   & Other digits & $+6.4$ & 34/14/2 & $<0.001$ & $[+2.1, +10.1]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In addition to increasing the seed runs, in response to our $k = 3$ ablation results (Section~6.2), we tested whether increasing the number of centers at $k = 5$ improves blend detection (Table~\ref{tab:k5-centers}). We tested $K = 8$ and $K = 10$, and neither of them seemed to help on blends ($-0.6$ and $+2.3$ points, neither significant), which differs noticeably from $k = 3$, where $K = 5$ gave the largest gain. However, in terms of AUROC on other digits, increasing the number of centers seemed to help: $+8.0$ for $K = 8$ ($p = 0.023$) and $+11.5$ for $K = 10$ (23 of 25 wins, $p < 0.001$). As such, we believe that extra centers help describe a broad normal class, but struggle to separate the specific blends.
+
+\begin{table}[H]
+\centering
+\caption{Exploratory: center variants at MNIST $k = 5$ (seeds 0--4, 25 pairs), AUROC
+points, Wilcoxon $p$ (Holm-adjusted for K8 and K10; unadjusted for the oracle, one planned
+comparison each) and 95\% cluster bootstrap CI.}
+\label{tab:k5-centers}
+\begin{tabular}{l l r c c c}
+\toprule
+Comparison & Anomalies & Mean $\Delta$ & W/L/T & $p$ & 95\% CI \\
+\midrule
+\multirow{2}{*}{K8 $-$ single}      & Blends       & $-0.6$  & 13/12/0 & $1.000$  & $[-4.6, +3.0]$ \\
+                                    & Other digits & $+8.0$  & 18/7/0  & $0.023$  & $[+3.4, +11.7]$ \\
+\midrule
+\multirow{2}{*}{K10 $-$ single}     & Blends       & $+2.3$  & 14/11/0 & $0.445$  & $[-2.8, +6.5]$ \\
+                                    & Other digits & $+11.5$ & 23/2/0  & $<0.001$ & $[+5.6, +16.7]$ \\
+\midrule
+\multirow{2}{*}{oracle $-$ single}  & Blends       & $+2.8$  & 17/8/0  & $0.080$  & $[-2.6, +6.0]$ \\
+                                    & Other digits & $+11.9$ & 22/3/0  & $<0.001$ & $[+5.7, +16.6]$ \\
+\midrule
+\multirow{2}{*}{oracle $-$ multi}   & Blends       & $+4.0$  & 17/8/0  & $0.007$  & $[+2.0, +5.9]$ \\
+                                    & Other digits & $+5.8$  & 17/7/1  & $0.003$  & $[+3.3, +9.9]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Finally, we ran oracle centers at $k = 5$, placing one center at the mean initial embedding of each true digit (Table~\ref{tab:k5-centers}). These centers use labels, so the oracle is a diagnostic rather than a usable method, but it helps to identify whether the issue was with the multi-center idea or with the placement of the centers. On blends, the oracle beats multi by $+4.0$ points (17 of 25 wins, CI $[+2.0, +5.9]$), and in top alerts it also has noticeable gains ($+7.1$ points of precision@$k$ at a 5\% anomaly rate). So, this suggests that part of the $k = 5$ failure comes from k-means placing centers poorly. However, the oracle still does not clearly beat single-center on blends: $+2.8$ points with a CI of $[-2.6, +6.0]$ ($p = 0.080$), and nearly identical top-alert precision ($+1.2$ points, not significant). One thing to note is that even the true digit means reach only 0.80 initial purity (against 0.61 for k-means), which means the pretrained embedding itself does not separate the five digits cleanly, so center placement alone cannot fully fix it. From this we conclude that the $k = 5$ failure likely comes from both center placement and embedding quality.
+%------------------------------------------------------
+
+\begin{table}[H]
+\centering
+\caption{Exploratory: \textbf{Fashion-MNIST} (seeds 0--4, 25 pairs per $k$), multi $-$
+single, AUROC points, Holm-adjusted Wilcoxon $p$, 95\% cluster bootstrap CI. Purity: initial
+cluster purity of the multi-center method (MNIST: 0.85, 0.73, 0.61 at $k = 2, 3, 5$). At
+$k = 1$ the multi-center method is multi-sil (forced $K \ge 2$).}
+\label{tab:fashion}
+\begin{tabular}{c c l r c c c}
+\toprule
+$k$ & Purity & Anomalies & Mean $\Delta$ & W/L/T & $p$ & 95\% CI \\
+\midrule
+1 & 1.00 & Other classes & $-1.8$ & 4/17/4 & $<0.001$ & $[-2.6, -0.9]$ \\
+\midrule
+\multirow{2}{*}{2} & \multirow{2}{*}{0.94} & Blends        & $+6.3$ & 22/3/0  & $<0.001$ & $[+2.2, +11.3]$ \\
+                   &                       & Other classes & $-0.9$ & 8/17/0  & $0.022$  & $[-1.8, -0.1]$ \\
+\midrule
+\multirow{2}{*}{3} & \multirow{2}{*}{0.87} & Blends        & $+4.8$ & 22/3/0  & $<0.001$ & $[+1.2, +8.4]$ \\
+                   &                       & Other classes & $+0.2$ & 14/11/0 & $1.000$  & $[-2.7, +3.1]$ \\
+\midrule
+\multirow{2}{*}{5} & \multirow{2}{*}{0.68} & Blends        & $+5.6$ & 22/3/0  & $<0.001$ & $[+3.1, +8.1]$ \\
+                   &                       & Other classes & $+1.1$ & 15/10/0 & $0.550$  & $[-2.4, +4.2]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Exploratory: \textbf{CIFAR-10} (seeds 0--4, 25 pairs per $k$), same columns as
+Table~\ref{tab:fashion}. CIFAR-10 uses the authors' CIFAR network and schedule.}
+\label{tab:cifar}
+\begin{tabular}{c c l r c c c}
+\toprule
+$k$ & Purity & Anomalies & Mean $\Delta$ & W/L/T & $p$ & 95\% CI \\
+\midrule
+\multirow{2}{*}{2} & \multirow{2}{*}{0.61} & Blends        & $+0.3$ & 13/7/5 & $0.461$ & $[-0.1, +0.8]$ \\
+                   &                       & Other classes & $-0.7$ & 6/17/2 & $0.005$ & $[-1.2, -0.2]$ \\
+\midrule
+\multirow{2}{*}{3} & \multirow{2}{*}{0.46} & Blends        & $+0.7$ & 18/5/2 & $0.022$ & $[+0.0, +1.4]$ \\
+                   &                       & Other classes & $-0.4$ & 4/19/2 & $0.032$ & $[-0.8, +0.0]$ \\
+\midrule
+\multirow{2}{*}{5} & \multirow{2}{*}{0.29} & Blends        & $+0.2$ & 17/8/0 & $0.461$ & $[-0.1, +0.6]$ \\
+                   &                       & Other classes & $-0.3$ & 8/17/0 & $0.173$ & $[-0.8, +0.1]$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We also wanted to explore other datasets to determine whether the results we found generalize, or are specific to MNIST (Tables~\ref{tab:fashion} and~\ref{tab:cifar}). First, on Fashion-MNIST~\cite{xiao2017fashion}, the blend gain holds at every $k \ge 2$ and does not shrink at $k = 5$ ($+6.3$, $+4.8$ and $+5.6$ points at $k = 2, 3, 5$). This gain is significant every time (22 of 25 wins and $p < 0.001$ at each $k$). Another thing to note is that the cluster purity is higher than on MNIST at every $k$ (0.94, 0.87 and 0.68, against 0.85, 0.73 and 0.61), which fits the idea from Section~6.3: if k-means can find the modes, the gain survives at $k = 5$. On the other classes, the difference is near 0, with a small significant loss at $k = 2$ ($-0.9$, $p = 0.022$). The $k = 1$ control also replicates: forcing extra centers on one class costs $1.8$ points.
+
+For CIFAR-10~\cite{krizhevsky2009cifar}, the purity of the clusters was low (0.61, 0.46 and 0.29 at $k = 2, 3, 5$). As such, the differences on both the blends and the other classes are tiny: blend gains of $+0.3$, $+0.7$ and $+0.2$ points (only $k = 3$ is significant, $p = 0.022$, and under one point is negligible in practice), and small losses of $-0.3$ to $-0.7$ points on other classes. CIFAR-10 was already a challenge for the original paper, where the picture was mixed~\cite{ruff2018deep}, so it is no surprise that our method struggles in kind. We interpret this result as an overall embedding issue: with embeddings that do not separate the classes, multi-center has nothing to work with. This is consistent with the random-initialization ablation (Section~6.2) and the purity explanation (Section~6.3). Note that CIFAR-10 uses a different network and pretraining schedule (Table~\ref{tab:hyperparams}).
+
+Across all three datasets (MNIST, Fashion-MNIST and CIFAR-10), the size of the blend gain follows initial cluster purity. The gain on blends is large where purity is high (Fashion-MNIST at every $k$, MNIST at $k = 2$ and $3$), and absent where purity is low (MNIST at $k = 5$, CIFAR-10). Since these are separate exploratory runs with no correction across them, we treat this as a consistent pattern rather than a tested result.
+
+%--------------------------------------------------------------------------------------
+
+
+\section{Limitations and Conclusion}
+\subsection{Verdict}
+
+\quad
+
+Overall, our original hypothesis was partially supported. With one center per mode and just a few modes ($k \in \{2,3\}$), multi-center helps noticeably. However, the overall advantage shrinks rather than grows with $k$ and disappears at MNIST $k = 5$, which is the opposite of the predicted trend, as seen in Figure~\ref{fig:verdict}.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figures/verdict_paired_diff.png}
+\caption{Every paired difference in blend AUROC, multi $-$ single, on MNIST (pre-registered
+seeds 0--4; one point per digit set and seed, 25 per $k$). The dashed line marks the
+pre-registered $k = 5$ threshold of $+5$ points.}
+\label{fig:verdict}
+\end{figure}
+
+In terms of each individual prediction, our assertion that there would be no difference at $k = 1$ from the base single-center method holds true, as with $K = 1$ our results were indistinguishable from the single-center method by design; forcing $K \ge 2$ on this data instead cost 5.8 points. Our assertion that multi-center would win on blends for every $k \ge 2$ holds at $k \in \{2,3\}$ but not at $k = 5$, and the gap shrinks rather than grows as $k$ increases on MNIST. Our prediction that there would be a smaller advantage on other digits that would also grow with $k$ is partially supported- the difference does grow ($-0.2$, $+1.6$, $+6.0$), but none of the results were statistically significant after Holm correction, and at $k = 5$ it is larger, not smaller, than the blend gain. Finally, our prediction that at $k = 5$ the blends would have a gain of at least 5 points and at least 20 of 25 wins does not hold on MNIST. See Table~\ref{tab:verdict}.
+
+\begin{table}[H]
+\centering
+\caption{Pre-registered predictions (Section~3.2) against the main-sweep results on MNIST
+(seeds 0--4, paired difference multi $-$ single in AUROC points, wins out of 25).}
+\label{tab:verdict}
+\begin{tabular}{p{0.30\linewidth} p{0.40\linewidth} p{0.20\linewidth}}
+\toprule
+Prediction & Result & Verdict \\
+\midrule
+1. No difference at $k = 1$
+  & Identical with $K = 1$; forcing $K \ge 2$: $-5.8$ (1/25)
+  & Holds \\
+2. Multi wins on blends for every $k \ge 2$, gap grows with $k$
+  & $k=2$: $+8.3$ (22/25); $k=3$: $+6.5$ (21/25); $k=5$: $-1.2$ (12/25)
+  & Holds at $k = 2, 3$; gap shrinks \\
+3. Smaller advantage on other digits, growing with $k$
+  & $-0.2$, $+1.6$, $+6.0$ ($p = 0.071$ after Holm)
+  & Grows; not significant \\
+4. At $k = 5$: blend gain $\ge 5$ and $\ge 20$/25 wins
+  & $-1.2$, 12/25 wins
+  & Does not hold \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Limitations}
+
+\quad
+
+There are several limitations within our experiment that we must acknowledge as they could have implications on our conclusions. Firstly, our multi-modality was synthetic (unions of image classes), and our blends were only pixel overlays. Real multi-modality may differ in structure and balance, and real between-mode anomalies may not be some sort of combination of two existing modes. In addition, blends are made in the pixel space, but the data points were clustered in a learned embedding space- and as such they may not truly be between the modes in the embedding space. This brings into question how well the experiments test our hypothesis.
+
+Secondly, all of our results depended on the pretrained embedding. As we saw, cluster purity was a large factor in how well multi-center did as compared to single-center. Both methods can only be as good as their clusters, and even the base embeddings were not perfect (oracle purity of 0.80 at $k = 5$, and 0.29--0.61 on CIFAR-10). The methods are only as good as the clusters they can find, and those clusters are highly determined by the initial embedding.
+
+The design of the experiment had limited scale. With many possible digit combinations and only 5 drawn per $k$, there is much room for variance in the results as $k$ increases. Even increasing the number of seeds to 10 shrank the $k = 3$ gain from $+6.5$ to $+3.6$, which demonstrates how much 25 pairs can truly vary.
+
+\subsection{Conclusion}
+
+\quad
+
+Overall, we conclude that single-center Deep SVDD does get worse with more modes on the base digit anomalies, dropping from 90.4\% to 74.1\% AUROC. However, on our newly introduced blend anomalies it does not get worse as $k$ grows (79.2\% to 82.2\%), and it is only beaten by multi-center at some $k$. Multi-center beats single-center only in cases where the centers match the modes: $k = 2$ and $3$ on MNIST and every $k \ge 2$ on Fashion-MNIST. From our experiments we conclude that the gain from multi-center Deep SVDD depends on whether the embedding separates the modes, and initial cluster purity tracks this trend across all three tested datasets. We also evaluated with AUPRC and precision@$k$, as methods with similar AUROC can differ greatly in top-alert precision, and we wanted to evaluate with analyst-facing metrics.
+
+Overall, we found three practical pieces of advice for dealing with multi-modal anomaly detection:
+\begin{itemize}
+    \item Check the cluster structure in the embedding space before choosing multiple centers.
+    \item Do not add multiple centers to unimodal data.
+    \item Report precision@$k$ at realistic anomaly rates for an analyst-facing method of evaluation.
+\end{itemize}
+
+
+%--------------------------------------------------------------------------------------
+
+
+\section{References}
+\begingroup
+% thebibliography adds its own "References" heading; this hides it so the
+% numbered \section above is the only heading.
+\renewcommand{\section}[2]{}%
+\begin{thebibliography}{99}
+
+% ---------------- Original paper and its lineage ----------------
+\bibitem{ruff2018deep}
+L.~Ruff, R.~Vandermeulen, N.~G\"{o}rnitz, L.~Deecke, S.~A.~Siddiqui, A.~Binder, E.~M\"{u}ller, and M.~Kloft.
+\newblock Deep one-class classification.
+\newblock In \emph{Proceedings of the 35th International Conference on Machine Learning (ICML)}, PMLR 80, pp.~4393--4402, 2018.
+
+\bibitem{ruff2018code}
+L.~Ruff.
+\newblock Deep-SVDD-PyTorch (code repository, commit \texttt{1901612}).
+\newblock \url{https://github.com/lukasruff/Deep-SVDD-PyTorch}, 2019. MIT License.
+
+\bibitem{tax2004svdd}
+D.~M.~J.~Tax and R.~P.~W.~Duin.
+\newblock Support vector data description.
+\newblock \emph{Machine Learning}, 54(1):45--66, 2004.
+
+\bibitem{scholkopf2001ocsvm}
+B.~Sch\"{o}lkopf, J.~C.~Platt, J.~Shawe-Taylor, A.~J.~Smola, and R.~C.~Williamson.
+\newblock Estimating the support of a high-dimensional distribution.
+\newblock \emph{Neural Computation}, 13(7):1443--1471, 2001.
+
+\bibitem{liu2008iforest}
+F.~T.~Liu, K.~M.~Ting, and Z.-H.~Zhou.
+\newblock Isolation forest.
+\newblock In \emph{IEEE International Conference on Data Mining (ICDM)}, pp.~413--422, 2008.
+
+\bibitem{chong2020collapse}
+P.~Chong, L.~Ruff, M.~Kloft, and A.~Binder.
+\newblock Simple and effective prevention of mode collapse in deep one-class classification.
+\newblock In \emph{International Joint Conference on Neural Networks (IJCNN)}, 2020.
+
+% ---------------- Multi-center / multi-sphere prior work ----------------
+\bibitem{ghafoori2020multisphere}
+Z.~Ghafoori and C.~Leckie.
+\newblock Deep multi-sphere support vector data description.
+\newblock In \emph{Proceedings of the SIAM International Conference on Data Mining (SDM)}, 2020.
+
+\bibitem{hu2021msvdd}
+C.~Hu, Y.~Feng, H.~Kamigaito, H.~Takamura, and M.~Okumura.
+\newblock One-class text classification with multi-modal deep support vector data description.
+\newblock In \emph{Proceedings of the 16th Conference of the European Chapter of the Association for Computational Linguistics (EACL)}, 2021.
+
+\bibitem{perezcarrasco2023mcdsvdd}
+M.~P\'{e}rez-Carrasco, G.~Cabrera-Vives, L.~Hern\'{a}ndez-Garc\'{i}a, F.~F\"{o}rster, P.~S\'{a}nchez-S\'{a}ez, A.~M.~Mu\~{n}oz~Arancibia, et~al.
+\newblock Multi-class deep {SVDD}: Anomaly detection approach in astronomy with distinct inlier categories.
+\newblock \emph{arXiv preprint arXiv:2308.05011}, 2023.
+
+% ---------------- Evaluation and metrics ----------------
+\bibitem{mcdermott2024auprc}
+M.~B.~A.~McDermott, H.~Zhang, L.~H.~Hansen, G.~Angelotti, and J.~Gallifant.
+\newblock A closer look at {AUROC} and {AUPRC} under class imbalance.
+\newblock \emph{arXiv preprint arXiv:2401.06091}, 2024.
+
+\bibitem{saito2015pr}
+T.~Saito and M.~Rehmsmeier.
+\newblock The precision-recall plot is more informative than the {ROC} plot when evaluating binary classifiers on imbalanced datasets.
+\newblock \emph{PLoS ONE}, 10(3):e0118432, 2015.
+
+\bibitem{roy2007erank}
+O.~Roy and M.~Vetterli.
+\newblock The effective rank: A measure of effective dimensionality.
+\newblock In \emph{Proceedings of the 15th European Signal Processing Conference (EUSIPCO)}, pp.~606--610, 2007.
+
+% ---------------- Methods used inside the experiments ----------------
+\bibitem{lloyd1982kmeans}
+S.~P.~Lloyd.
+\newblock Least squares quantization in {PCM}.
+\newblock \emph{IEEE Transactions on Information Theory}, 28(2):129--137, 1982.
+
+\bibitem{rousseeuw1987silhouette}
+P.~J.~Rousseeuw.
+\newblock Silhouettes: A graphical aid to the interpretation and validation of cluster analysis.
+\newblock \emph{Journal of Computational and Applied Mathematics}, 20:53--65, 1987.
+
+\bibitem{kingma2015adam}
+D.~P.~Kingma and J.~Ba.
+\newblock Adam: A method for stochastic optimization.
+\newblock In \emph{International Conference on Learning Representations (ICLR)}, 2015.
+
+% ---------------- Datasets ----------------
+\bibitem{lecun1998mnist}
+Y.~LeCun, L.~Bottou, Y.~Bengio, and P.~Haffner.
+\newblock Gradient-based learning applied to document recognition.
+\newblock \emph{Proceedings of the IEEE}, 86(11):2278--2324, 1998.
+
+\bibitem{xiao2017fashion}
+H.~Xiao, K.~Rasul, and R.~Vollgraf.
+\newblock Fashion-{MNIST}: A novel image dataset for benchmarking machine learning algorithms.
+\newblock \emph{arXiv preprint arXiv:1708.07747}, 2017.
+
+\bibitem{krizhevsky2009cifar}
+A.~Krizhevsky.
+\newblock Learning multiple layers of features from tiny images.
+\newblock Technical report, University of Toronto, 2009.
+
+% ---------------- Software ----------------
+\bibitem{paszke2019pytorch}
+A.~Paszke, S.~Gross, F.~Massa, A.~Lerer, J.~Bradbury, G.~Chanan, et~al.
+\newblock {PyTorch}: An imperative style, high-performance deep learning library.
+\newblock In \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2019.
+
+\bibitem{pedregosa2011sklearn}
+F.~Pedregosa, G.~Varoquaux, A.~Gramfort, V.~Michel, B.~Thirion, O.~Grisel, et~al.
+\newblock Scikit-learn: Machine learning in {P}ython.
+\newblock \emph{Journal of Machine Learning Research}, 12:2825--2830, 2011.
+
+\end{thebibliography}
+\endgroup
+
+
+%--------------------------------------------------------------------------------------
+
+
+\appendix
+
+\section{Reproduction Details}
+\label{app:repro-details}
+
+\subsection{Hyperparameters}
+All runs use the authors' released configuration~\cite{ruff2018code}
+(Table~\ref{tab:hyperparams}), not the longer schedule stated in the
+paper~\cite{ruff2018deep}, with the Adam optimizer~\cite{kingma2015adam}. The multimodal
+sweeps use the same settings.
+
+\begin{table}[H]
+\centering
+\caption{Hyperparameters (authors' released configuration). The learning rate is multiplied
+by 0.1 at the milestone epoch.}
+\label{tab:hyperparams}
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{MNIST, Fashion-MNIST} & \multicolumn{2}{c}{CIFAR-10} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+ & AE pretraining & Deep SVDD & AE pretraining & Deep SVDD \\
+\midrule
+Network       & \multicolumn{2}{c}{\texttt{mnist\_LeNet}} & \multicolumn{2}{c}{\texttt{cifar10\_LeNet}} \\
+Optimizer     & Adam & Adam & Adam & Adam \\
+Learning rate & $10^{-4}$ & $10^{-4}$ & $10^{-4}$ & $10^{-4}$ \\
+LR milestone (epoch) & 50 & 50 & 250 & 50 \\
+Epochs        & 150 & 150 & 350 & 150 \\
+Batch size    & 200 & 200 & 200 & 200 \\
+Weight decay  & $5\times10^{-4}$ & $5\times10^{-7}$ & $5\times10^{-7}$ & $5\times10^{-7}$ \\
+\midrule
+Seeds         & \multicolumn{4}{c}{0--4 (paper: 10); seeds 5--9 in one exploratory run} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Preprocessing of Class Unions}
+The authors' preprocessing ends with min--max scaling using per-class values hard-coded in
+their code. For unions of $k$ classes we compute the min and max from the normalized training
+images of the normal classes; for $k = 1$ this reproduces the authors' values and tensors
+exactly (\texttt{tests/test\_mnist\_multi.py}).
+
+\subsection{Software Environment and Compute}
+\begin{table}[H]
+\centering
+\caption{Software versions (\texttt{env/*-freeze.txt}) and hardware: PyTorch~\cite{paszke2019pytorch}
+and scikit-learn~\cite{pedregosa2011sklearn}. The paper used PyTorch 0.4.1 and Python 3.7.}
+\label{tab:software}
+\begin{tabular}{lll}
+\toprule
+ & Development laptop & Experiment PC \\
+\midrule
+Python       & 3.12.10           & 3.12.10 \\
+PyTorch      & 2.15.0 (CPU)      & 2.14.1 (CUDA 13.0) \\
+torchvision  & 0.29.2            & 0.29.1 \\
+NumPy        & 2.5.4             & 2.5.4 \\
+SciPy        & 1.18.1            & 1.18.1 \\
+scikit-learn & 1.9.1             & 1.9.1 \\
+Hardware     & CPU only          & NVIDIA GeForce RTX 3050 (8\,GB) \\
+Full MNIST reproduction run & $\approx$15\,min & $\approx$4.1\,min \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All reproduction and sweep runs used the RTX 3050 (Table~\ref{tab:software}); the sweeps ran as three parallel
+processes (median Deep SVDD training time per run: 39\,s MNIST, 77\,s Fashion-MNIST,
+435\,s CIFAR-10). GPU runs are not bit-for-bit repeatable, but rerunning the authors' code
+gave the same AUROC to two decimals.
+
+\subsection{Changes to the Authors' Code}
+The authors' code targets PyTorch 0.4.1, which does not install on current Python. We made
+only the compatibility changes in Table~\ref{tab:patches}; none changes the method,
+hyperparameters, preprocessing or learning-rate schedule. The unmodified code is the first
+commit of our repository (\url{https://github.com/CVillan07/deep-svdd-multimodal-public}), so every change is visible as a diff.
+
+\begin{table}[H]
+\centering
+\caption{Compatibility patches to the authors' code (upstream commit \texttt{1901612};
+details in \texttt{external/PATCHES.md}).}
+\label{tab:patches}
+\begin{tabular}{p{0.34\linewidth}p{0.58\linewidth}}
+\toprule
+Change & Reason \\
+\midrule
+Dataset attributes \texttt{train\_data}, \ldots{} $\rightarrow$ \texttt{data}, \texttt{targets}
+  & Renamed in current torchvision; the original code fails to load data. \\
+Plotting reads \texttt{test\_set.data}
+  & Same rename; the original crashed before saving results. \\
+\texttt{get\_lr()} $\rightarrow$ \texttt{get\_last\_lr()}
+  & Logging only. \\
+\texttt{torch.load(\ldots, map\_location=\ldots)}
+  & Models move between GPU and CPU machines. \\
+\texttt{Image.fromarray} without \texttt{mode='L'}
+  & Argument removed in current Pillow; identical image. \\
+Non-interactive \texttt{Agg} plotting backend
+  & Batch runs save figures without opening windows. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The scheduler call was deliberately left at the start of each epoch, which keeps the
+original learning-rate timing exactly.
+
+%--------------------------------------------------------------------------------------
+\section{Validation of the Multi-Center Implementation}
+\label{app:repro-results}
+
+\begin{table}[H]
+\centering
+\caption{$K = 1$ check: our \texttt{MultiCenterTrainer} with one center versus the authors'
+Deep SVDD on MNIST, 150\,+\,150 epochs (pass: $|\Delta\,\mathrm{AUROC}| \le 0.5$). Center
+differences come from GPU nondeterminism during pretraining and do not affect AUROC.}
+\label{tab:k1}
+\begin{tabular}{cccccc}
+\toprule
+Class & Seed & Ours & Authors & Center max diff & Score correlation \\
+\midrule
+0 & 0 & 97.68 & 97.67 & $2.97\times10^{-2}$ & 0.99979 \\
+0 & 1 & 96.07 & 96.06 & $2.89\times10^{-2}$ & 0.99993 \\
+1 & 0 & 99.47 & 99.47 & $4.44\times10^{-3}$ & 0.99999 \\
+1 & 1 & 99.74 & 99.74 & $1.45\times10^{-2}$ & 0.99991 \\
+3 & 0 & 89.21 & 89.19 & $5.17\times10^{-3}$ & 0.99997 \\
+3 & 1 & 90.10 & 90.08 & $5.13\times10^{-2}$ & 0.99984 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%--------------------------------------------------------------------------------------
+\section{Experimental Conditions}
+\label{app:construction}
+
+\begin{table}[H]
+\centering
+\caption{Normal class sets per $k$ (drawn at random, seed 0; the same indices are used for
+all datasets). Fashion-MNIST: 0 T-shirt/top, 1 trouser, 2 pullover, 3 dress, 4 coat,
+5 sandal, 6 shirt, 7 sneaker, 8 bag, 9 ankle boot. CIFAR-10: 0 airplane, 1 automobile,
+2 bird, 3 cat, 4 deer, 5 dog, 6 frog, 7 horse, 8 ship, 9 truck ($k \in \{2,3,5\}$ only).}
+\label{tab:digitsets}
+\begin{tabular}{cl}
+\toprule
+$k$ & Normal sets \\
+\midrule
+1 & \{2\}, \{3\}, \{4\}, \{5\}, \{7\} \\
+2 & \{1,4\}, \{1,6\}, \{2,7\}, \{3,6\}, \{4,9\} \\
+3 & \{0,6,9\}, \{1,2,3\}, \{1,6,9\}, \{2,4,9\}, \{3,7,9\} \\
+5 & \{0,2,3,6,9\}, \{0,2,4,6,9\}, \{1,2,3,4,6\}, \{1,2,6,7,9\}, \{2,3,5,7,9\} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Methods. $k$ = normal classes in the data; $K$ = centers. All methods share the
+pretrained autoencoder for a given normal set and seed. Labels are used only by the oracle
+control and for cluster purity.}
+\label{tab:methods}
+\begin{tabular}{llp{0.55\linewidth}}
+\toprule
+Method & $K$ & Center initialization \\
+\midrule
+single        & 1   & Mean of the initial embeddings (original Deep SVDD). \\
+multi         & $k$ & $k$-means~\cite{lloyd1982kmeans} (10 restarts) on the initial embeddings. \\
+multi-sil     & 2--8 & $K$ with the best silhouette score~\cite{rousseeuw1987silhouette} on 5{,}000 subsampled embeddings. \\
+K$n$          & $n$ & $k$-means with fixed $K = n$ (K2, K5 at $k=3$; K8, K10 at $k=5$). \\
+single-random & 1   & As \emph{single}, without pretraining. \\
+multi-random  & $k$ & As \emph{multi}, without pretraining. \\
+oracle        & $k$ & True class means of the initial embeddings (control only). \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%--------------------------------------------------------------------------------------
+\section{Full Results Tables}
+\label{app:sweep-results}
+
+\begin{table}[H]
+\centering
+\caption{MNIST $k$-sweep, all methods (pre-registered seeds 0--4): mean test AUROC (\%)
+$\pm$ standard deviation over normal sets $\times$ seeds.}
+\label{tab:sweep-all}
+\begin{tabular}{c l c c c}
+\toprule
+$k$ & Method & $K$ & AUROC other digits & AUROC blends \\
+\midrule
+1 & single        & 1    & $90.4 \pm 3.3$  & -- \\
+1 & multi-sil     & 2--3 & $84.6 \pm 5.7$  & -- \\
+\midrule
+2 & single        & 1    & $89.6 \pm 7.1$  & $79.2 \pm 7.2$ \\
+2 & multi         & 2    & $89.4 \pm 5.6$  & $87.6 \pm 10.4$ \\
+\midrule
+3 & single        & 1    & $85.9 \pm 4.3$  & $78.7 \pm 5.4$ \\
+3 & multi         & 3    & $87.5 \pm 6.0$  & $85.2 \pm 6.3$ \\
+3 & multi-sil     & 2--5 & $87.6 \pm 6.2$  & $84.3 \pm 8.2$ \\
+3 & K2            & 2    & $86.4 \pm 5.7$  & $80.7 \pm 5.7$ \\
+3 & K5            & 5    & $88.2 \pm 4.5$  & $87.4 \pm 5.4$ \\
+3 & single-random & 1    & $84.1 \pm 5.8$  & $61.5 \pm 5.8$ \\
+3 & multi-random  & 3    & $83.1 \pm 6.1$  & $63.3 \pm 7.3$ \\
+\midrule
+5 & single        & 1    & $74.1 \pm 3.6$  & $82.2 \pm 4.0$ \\
+5 & multi         & 5    & $80.1 \pm 10.2$ & $81.0 \pm 6.4$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{MNIST $k$-sweep, all methods (pre-registered seeds 0--4): precision@$k$ (\%) at a
+5\% anomaly rate (mean $\pm$ standard deviation), initial cluster purity, and final
+effective rank of the 32-dimensional embeddings.}
+\label{tab:sweep-diag}
+\begin{tabular}{c l c c c c}
+\toprule
+$k$ & Method & P@$k$ other & P@$k$ blends & Purity & Eff.\ rank \\
+\midrule
+1 & single        & $49.1 \pm 12.9$ & --              & $1.00$ & $29.1$ \\
+1 & multi-sil     & $28.8 \pm 15.8$ & --              & $1.00$ & $18.2$ \\
+\midrule
+2 & single        & $45.4 \pm 15.0$ & $18.4 \pm 9.3$  & $0.52$ & $28.4$ \\
+2 & multi         & $38.0 \pm 19.4$ & $40.5 \pm 23.2$ & $0.85$ & $7.3$ \\
+\midrule
+3 & single        & $35.2 \pm 6.8$  & $20.2 \pm 11.0$ & $0.35$ & $27.8$ \\
+3 & multi         & $32.4 \pm 13.5$ & $34.5 \pm 10.6$ & $0.73$ & $6.5$ \\
+3 & multi-sil     & $30.6 \pm 11.3$ & $32.8 \pm 9.6$  & $0.74$ & $6.6$ \\
+3 & K2            & $29.2 \pm 12.8$ & $31.7 \pm 10.7$ & $0.63$ & $6.0$ \\
+3 & K5            & $30.1 \pm 8.6$  & $33.8 \pm 6.0$  & $0.82$ & $6.8$ \\
+3 & single-random & $34.3 \pm 8.1$  & $2.7 \pm 1.7$   & $0.35$ & $29.5$ \\
+3 & multi-random  & $30.2 \pm 11.6$ & $7.4 \pm 11.2$  & $0.60$ & $23.8$ \\
+\midrule
+5 & single        & $19.8 \pm 4.7$  & $31.0 \pm 10.6$ & $0.21$ & $25.6$ \\
+5 & multi         & $23.8 \pm 14.2$ & $25.1 \pm 9.4$  & $0.61$ & $6.7$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%--------------------------------------------------------------------------------------
+\end{document}

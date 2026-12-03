@@ -126,7 +126,8 @@ class DeepSVDD(object):
     def load_model(self, model_path, load_ae=False):
         """Load Deep SVDD model from model_path."""
 
-        model_dict = torch.load(model_path)
+        # [PATCH 4] map_location so a model trained on GPU loads on a CPU-only machine and vice versa
+        model_dict = torch.load(model_path, map_location='cuda' if torch.cuda.is_available() else 'cpu')
 
         self.R = model_dict['R']
         self.c = model_dict['c']
